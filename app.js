@@ -5,6 +5,8 @@ function ic(k){return k==='win'?'<svg viewBox="0 0 20 20" fill="#2695fa"><path d
 $('#logo').innerHTML=ic('terminal');$('#win').innerHTML=ic('win');$('#help').innerHTML=ic('help');$('#help').onclick=()=>$('dialog').showModal()
 let d={images:[],done:[]},tab=0,page=0
 try{Object.assign(d,JSON.parse(localStorage.bootpath||'{}'))}catch{}
+// Safety consent is never carried over into a new browser session.
+d.readyV2=false
 function save(){try{localStorage.bootpath=JSON.stringify(d);$('#saved').innerHTML=ic('cloud')+'Saved locally';return true}catch{$('#saved').textContent='Unsaved • storage full or blocked';return false}}
 save()
 const symptoms=['Boots straight to Windows','Ubuntu missing from boot menu','GRUB error or rescue prompt','Black screen after GRUB','Boot order keeps resetting','Other boot issue']
@@ -98,7 +100,7 @@ let body=[
 '<div class=tiles>'+symptoms.map((s,i)=>'<label class=tile><i>'+ic(['win','list','terminal','off','loop','more'][i])+'</i>'+s+'<input type=radio name=sym data-key=sym value="'+s+'" '+(d.sym===s?'checked':'')+'></label>').join('')+'</div>'+field('notes','Describe what you see, including any error messages…'),
 note('At startup, tap Esc repeatedly. F10 opens setup. Take a photo and exit without saving. Esc then F9 shows boot choices.')+select('mode','UEFI','Legacy')+select('secure','Enabled','Disabled')+select('f9','Listed and boots Ubuntu','Listed but fails','Missing')+select('lock','On','Off')+field('order','List all options in order, including OS Boot Manager.'),
 cmd('sudo efibootmgr -v')+field('efi','BootCurrent, BootOrder and all Boot entries…')+'<div class=note id=analysis>'+esc(diagnose())+'</div>',
-cmd('findmnt /boot/efi')+cmd('sudo ls -l /boot/efi/EFI/{ubuntu,Microsoft/Boot/bootmgfw.efi}')+cmd('ls -l /boot/grub/grub.cfg')+select('grub','No menu','Menu appears','Rescue prompt','Menu then black screen')+select('files','shimx64.efi and grubx64.efi present','Missing files','EFI partition not mounted')+field('listing','Paste the output or errors…'),
+cmd('findmnt -rn --mountpoint /boot/efi -o TARGET,SOURCE,FSTYPE')+cmd('lsblk -nrpo PATH,PARTUUID')+cmd('sudo ls -l /boot/efi/EFI/ubuntu/shimx64.efi /boot/efi/EFI/ubuntu/grubx64.efi /boot/efi/EFI/Microsoft/Boot/bootmgfw.efi')+cmd('ls -l /boot/grub/grub.cfg')+select('grub','No menu','Menu appears','Rescue prompt','Menu then black screen')+select('files','shimx64.efi and grubx64.efi present','Missing files','EFI partition not mounted')+field('listing','Paste the output or errors…'),
 cmd('uname -r')+field('kernel','Kernel version…')+cmd('nvidia-smi')+cmd('mokutil --sb-state')+cmd('journalctl -b -k --no-pager | grep -Ei "nvidia|nouveau|drm|secure boot" | tail -60')+field('gpu','Driver version, Secure Boot status and relevant errors…'),
 note('Images stay in this browser and are for your reference. Redact recovery keys and personal details first. PNG, JPEG or WebP, up to 2 MB total.')+'<input type=file multiple accept="image/png,image/jpeg,image/webp" aria-label="Add screenshots" onchange="addPics(this)">'+d.images.map((v,i)=>'<figure><img alt="Boot screenshot '+(i+1)+'" src="'+esc(v)+'"><button onclick="removePic('+i+')">Remove screenshot</button></figure>').join('')+field('caption','Describe the important text in your images…')
 ][page]
@@ -115,21 +117,72 @@ const groups=['Windows recovery','Ubuntu recovery','Verify both systems'],steps=
 ['If Windows also fails','Try Esc then F9 and the original Windows Boot Manager. If it fails, record the error. Use Windows Recovery Environment to locate Troubleshoot › Advanced options. Startup Repair can rewrite boot settings. Stop for a backup and a dual-boot repair review before running it. Do not reset Windows.']
 ],[
 ['Confirm a UEFI session','In installed Ubuntu, check for EFI support and identify the disk layout. If using a live USB, choose Try Ubuntu only. Its mount paths and running kernel belong to the live system. Stop before installed-system checks.','test -d /sys/firmware/efi && echo UEFI || echo "UEFI unavailable"','lsblk -o NAME,FSTYPE,SIZE,MOUNTPOINTS'],
-['Compare entries and files','Record the output under Diagnose. Check for an active Ubuntu entry pointing to shimx64.efi and Windows pointing to bootmgfw.efi. If findmnt returns nothing, stop before checking files. Never infer a partition number.','sudo efibootmgr -v','findmnt /boot/efi','sudo ls -l /boot/efi/EFI/{ubuntu,Microsoft/Boot/bootmgfw.efi}','ls -l /boot/grub/grub.cfg'],
+['Compare entries and files','Record the output under Diagnose. Check for an active Ubuntu entry pointing to shimx64.efi and Windows pointing to bootmgfw.efi. If findmnt returns nothing, stop before checking files. Compare the mounted source and its PARTUUID with the GPT IDs from efibootmgr. A multi-ESP layout needs a separate reviewed plan. Never infer a partition number.','sudo efibootmgr -v','findmnt -rn --mountpoint /boot/efi -o TARGET,SOURCE,FSTYPE','lsblk -nrpo PATH,PARTUUID','sudo ls -l /boot/efi/EFI/ubuntu/shimx64.efi /boot/efi/EFI/ubuntu/grubx64.efi /boot/efi/EFI/Microsoft/Boot/bootmgfw.efi','ls -l /boot/grub/grub.cfg'],
 ['Test GRUB and graphics','If the menu is hidden, tap Esc just after firmware hands control to Ubuntu. For a black screen after GRUB, try Advanced options for Ubuntu and an older installed kernel once. If it works, keep both kernels and compare driver logs in Diagnose. At grub rescue, photograph the error and stop. Do not reinstall GRUB blindly.','uname -r','nvidia-smi','mokutil --sb-state'],
-['Optional boot-order change','Only for a confirmed working Ubuntu entry that is behind Windows. Skip this if GRUB already starts or the order resets.']
+['Optional boot-order change','Only for a confirmed working Ubuntu entry behind Windows when the default startup goes straight to Windows. Skip if the default already reaches GRUB, if the order resets, or if any evidence is uncertain.']
 ],[
 ['Check normal Ubuntu startup','Remove external boot media. Shut down fully and start without pressing keys. Repeat twice. Confirm the intended Ubuntu installation loads and compare the new BootOrder with your baseline.','sudo efibootmgr -v'],
 ['Check Windows access','Select Windows Boot Manager from GRUB if present, or Esc then F9. Verify Windows reaches sign-in. If prompted for BitLocker, stop and use the verified private recovery method. Never clear the TPM.'],
 ['Confirm the default again','Restart from Windows without using F9. Record which OS starts. If the order reverted, keep the working F9 route and export both snapshots for HP support. Avoid repeated writes or replacing the fallback loader.']
 ]]
 function check(k,t){return '<label class="flex check"><input data-key="'+k+'" type=checkbox '+(d[k]?'checked':'')+'>'+esc(t)+'</label>'}
-function blocked(){return true}
-function gate(){return note('Firmware modifications are temporarily blocked until the structured safety checks are complete. Continue with read-only diagnostics and preserve both OS loaders.',true)}
+function espEvidence(raw,uuid){
+ const lines=typeof raw==='string'?raw.split(/\r?\n/).map(v=>v.trim()):[]
+ const errors=[]
+ if(!lines.length||lines.every(v=>!v))return ['Paste the complete output of the EFI mount, partition and loader file checks.']
+ if(/no such file|not mounted|not a mountpoint|permission denied|cannot access|command not found|not a directory|input\/output error|operation not permitted|failed/i.test(raw))errors.push('File checks include an error or failed operation.')
+ const mounts=lines.map(line=>line.match(/^\/boot\/efi[ \t]+(\/dev\/\S+)[ \t]+vfat$/i)).filter(Boolean)
+ if(mounts.length!==1)errors.push('The output must identify exactly one mounted vfat filesystem at /boot/efi.')
+ else{
+  const device=mounts[0][1]
+  const partitions=lines.map(line=>line.match(/^(\/dev\/\S+)[ \t]+([0-9a-f-]+)$/i)).filter(match=>match&&match[1]===device)
+  if(partitions.length!==1||!uuid||partitions[0][2].toLowerCase()!==uuid)errors.push('The mounted partition PARTUUID must match the GPT partition in both firmware loader entries.')
+ }
+ const files=['/boot/efi/EFI/ubuntu/shimx64.efi','/boot/efi/EFI/ubuntu/grubx64.efi','/boot/efi/EFI/Microsoft/Boot/bootmgfw.efi']
+ for(const file of files){
+  const matches=lines.filter(line=>/^-\S*\s+\d+\s+\S+\s+\S+\s+[1-9]\d*\s+/.test(line)&&line.split(/\s+/).at(-1)===file)
+  if(matches.length!==1)errors.push('A single non-empty regular file listing is required for '+file+'.')
+ }
+ return errors
+}
+function gateReasons(){
+ const efi=parseEFI(d.efi),{ubuntu,windows,order}=efi,reasons=[...efi.issues]
+ if(!efi.provided)reasons.push('Paste one current, complete efibootmgr -v snapshot from installed Ubuntu.')
+ if(d.mode!=='UEFI')reasons.push('Confirm installed Ubuntu was started in UEFI mode.')
+ if(!['Enabled','Disabled'].includes(d.secure))reasons.push('Record the current Secure Boot state without changing it.')
+ if(!['On','Off'].includes(d.lock))reasons.push('Check BitLocker protection and encryption in Windows before proceeding.')
+ if(d.sym!==symptoms[0])reasons.push('This optional action applies only when normal startup goes directly to Windows. Other symptoms need diagnosis, not a boot-order change.')
+ if(late()||d.grub==='Rescue prompt')reasons.push('Resolve the GRUB or post-GRUB failure before considering firmware changes.')
+ if(d.f9!=='Listed and boots Ubuntu')reasons.push('Verify that F9 starts the intended installed Ubuntu.')
+ if(d.files!=='shimx64.efi and grubx64.efi present')reasons.push('Confirm the installed Ubuntu EFI loader files are present.')
+ if(efi.hasNext)reasons.push('BootNext is present; avoid order changes while a one-time override is scheduled.')
+ const u=ubuntu.length===1?ubuntu[0]:null,w=windows.length===1?windows[0]:null
+ if(!entryMatches(u,'ubuntu')||!u?.active)reasons.push('Exactly one active Ubuntu entry with the expected GPT partition and shim loader path is required.')
+ if(!entryMatches(w,'windows')||!w?.active)reasons.push('Exactly one active Windows Boot Manager with the expected GPT partition and original Microsoft loader path is required.')
+ if(u&&w){
+  if(u.id===w.id)reasons.push('Ubuntu and Windows must have distinct entry IDs.')
+  if(!order.includes(u.id)||!order.includes(w.id)||order[0]!==w.id||order.indexOf(w.id)>=order.indexOf(u.id))reasons.push('The saved order must start with the verified Windows entry and contain Ubuntu later in the same order.')
+  if(efi.current!==u.id)reasons.push('BootCurrent must identify the verified Ubuntu entry in the current installed Ubuntu session.')
+  if(!u.partuuid||u.partuuid!==w.partuuid)reasons.push('Different or unverified EFI partitions require a reviewed multi-ESP repair plan; do not use this optional change.')
+ }
+ reasons.push(...espEvidence(d.listing,u&&w&&u.partuuid===w.partuuid?u.partuuid:null))
+ // Free-text errors can block, but cannot count as proof of a successful boot.
+ const results=[d.r0_0,d.r0_1,d.r0_2,d.r0_3,d.r1_0,d.r1_1,d.r1_2,d.r2_0,d.r2_1,d.r2_2,d.changes].filter(v=>typeof v==='string').join('\n')
+ if(/(?:windows|ubuntu|bitlocker|efi|boot)[^\n]{0,100}(?:fails?\b|failed|cannot boot|can't boot|not accessible|recovery key (?:missing|unavailable)|error)|(?:failed|cannot boot|can't boot)[^\n]{0,80}(?:windows|ubuntu)/i.test(results))reasons.push('Recorded recovery results contain a possible boot or recovery failure. Resolve it and record a fresh session before any order change.')
+ return [...new Set(reasons)]
+}
+function blocked(){return gateReasons().length!==0}
+function gate(){
+ const reasons=gateReasons()
+ return note('Changing the saved UEFI order can trigger BitLocker recovery or change access to Windows. Never delete an entry, replace EFI files, disable Secure Boot or format a partition.',true)
+  +(reasons.length?note('Keep the current settings. Resolve these checks before changing any order:\n\n'+reasons.map(v=>'• '+v).join('\n'),true)
+   :check('readyV2','I independently booted the intended installed Ubuntu and original Windows Boot Manager, photographed the original order, backed up important files, checked encryption status (including suspended protection), and verified access to the matching recovery key if encrypted.')
+    +(d.readyV2?note('Only if F10 shows the same two distinct, verified entries, move Ubuntu immediately above Windows Boot Manager without changing any other entry or setting. Review the new order before saving. If the separate entries or exact order are unavailable, exit without saving. If either OS fails, restore the photographed original order, use a verified one-time boot route if available, and seek support. Do not repeat unsuccessful writes.',true):''))
+}
 function recovery(){
 return '<small>Guided recovery</small><h2>'+groups[page]+'</h2><p>Use the path for the system you can open. Mark only checks you actually performed.</p>'+note(diagnose())+note('Before boot tests, back up important data and confirm access to any BitLocker key. Stop if a disk is missing or a command gives an unexpected error.',true)+steps[page].map(([title,text,...cmds],i)=>{
 let id=page+'_'+i;names['r'+id]='Results or changes'
-return '<details '+(i===steps[page].findIndex((_,j)=>!d['s'+page+'_'+j])?'open':'')+'><summary>'+(d['s'+id]?'✓ ':'')+title+'</summary><br><p>'+text+'</p>'+(id==='1_3'?gate():'')+cmds.map((c,j)=>cmd(c)+check('c'+id+j,'Command run')).join('')+field('r'+id,'What happened? Include errors, changes or why you skipped this.')+check('s'+id,'Step complete')+'</details>'}).join('')+'<footer class=row><button class=btn onclick="'+(page===2?'go(1,1)':'go(2)')+'">'+(page===2?'Ubuntu recovery':'View report')+'</button><button class=primary onclick="go('+(page===2?'2':'1,'+(page+1))+')">'+(page===2?'Review results':groups[page+1])+'</button></footer>'}
+return '<details '+(i===steps[page].findIndex((_,j)=>!d['s'+page+'_'+j])?'open':'')+'><summary>'+(d['s'+id]?'✓ ':'')+title+'</summary><br><p>'+text+'</p>'+(id==='1_3'?'<div id=boot-order-gate>'+gate()+'</div>':'')+cmds.map((c,j)=>cmd(c)+check('c'+id+j,'Command run')).join('')+field('r'+id,'What happened? Include errors, changes or why you skipped this.')+check('s'+id,'Step complete')+'</details>'}).join('')+'<footer class=row><button class=btn onclick="'+(page===2?'go(1,1)':'go(2)')+'">'+(page===2?'Ubuntu recovery':'View report')+'</button><button class=primary onclick="go('+(page===2?'2':'1,'+(page+1))+')">'+(page===2?'Review results':groups[page+1])+'</button></footer>'}
 function report(){
 let text='HP OMEN 16 • Ubuntu 24.04 LTS / Windows 11\n\n'+Object.keys(names).filter(k=>!/^r\d/.test(k)&&d[k]).map(k=>names[k]+' — '+d[k]).join('\n')+'\nScreenshots stored separately — '+d.images.length+'\n\nAssessment\n'+diagnose()+'\n\nChanges recorded\n'+(d.changes||'No changes recorded.')+'\n\n'
 steps.forEach((g,p)=>{text+=groups[p]+'\n';g.forEach(([t,desc,...cmds],i)=>{let id=p+'_'+i;text+=(d['s'+id]?'[Done] ':'[Open] ')+t+'\n'+cmds.map((c,j)=>(d['c'+id+j]?'  [Run] ':'  [Unchecked] ')+c+'\n').join('')+(d['r'+id]?d['r'+id]+'\n':'')});text+='\n'})
@@ -146,5 +199,5 @@ $('aside').innerHTML='<div class="side box"><div class=row><strong>'+(tab?'Recov
 $('article').innerHTML=tab===0?diagnosis():tab===1?recovery():summary()
 let active=$('.links .on');if(active) $('.links').scrollLeft=active.offsetLeft-30
 }
-document.addEventListener('input',e=>{let a=e.target,k=a.dataset.key;if(!k)return;d[k]=a.type==='checkbox'?a.checked:a.value;if(tab===0)d.ready=false;save();if($('#analysis'))$('#analysis').textContent=diagnose();if($('#report'))$('#report').textContent=report();if(k==='ready'||/^s\d/.test(k)){let open=[...document.querySelectorAll('details')].map(x=>x.open);render();document.querySelectorAll('details').forEach((x,i)=>x.open=open[i])}})
+document.addEventListener('input',e=>{let a=e.target,k=a.dataset.key;if(!k)return;d[k]=a.type==='checkbox'?a.checked:a.value;if(k!=='readyV2')d.readyV2=false;save();const safetyPanel=$('#boot-order-gate');if(safetyPanel)safetyPanel.innerHTML=gate();if($('#analysis'))$('#analysis').textContent=diagnose();if($('#report'))$('#report').textContent=report();if(/^s\d/.test(k)){let open=[...document.querySelectorAll('details')].map(x=>x.open);render();document.querySelectorAll('details').forEach((x,i)=>x.open=open[i])}})
 render()
