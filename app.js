@@ -14,29 +14,83 @@ function field(k,h='',opts){return '<label class=field>'+names[k]+(!opts?' <span
 const select=(k,...opts)=>field(k,'',opts),note=(t,w=false)=>'<div class="'+(w?'warn':'note')+'">'+esc(t)+'</div>'
 function cmd(c){return '<div class="cmd row"><code>'+esc(c)+'</code><button onclick="copyCmd(this)" aria-label="Copy command">'+ic('copy')+' Copy</button></div>'}
 async function copyCmd(b){let el=b.previousElementSibling;try{await navigator.clipboard.writeText(el.textContent);b.textContent='Copied'}catch{let r=document.createRange();r.selectNodeContents(el);getSelection().removeAllRanges();getSelection().addRange(r);b.textContent='Press Ctrl+C'}}
-function diagnose(){
-let out=[],e=d.efi||'',order=e.match(/^BootOrder:\s*([\da-f, ]+)/im)?.[1].toUpperCase().split(',').map(v=>v.trim()),entries=[...e.matchAll(/^Boot([0-9a-f]{4})(\*?)\s+(.+)/gim)],u=entries.filter(x=>/ubuntu/i.test(x[3])&&!/Windows Boot Manager/i.test(x[3])),w=entries.filter(x=>/Windows Boot Manager/i.test(x[3]))
-if(d.mode==='Legacy')out.push('Legacy mode reported. Confirm UEFI access before interpreting any EFI entries. Do not switch modes.')
-if(/EFI variables are not supported/i.test(e))out.push('EFI variables are unavailable in this session. Check how it booted.')
-if(e.trim()&&!entries.length)out.push('No readable Boot#### entries. Paste the full verbose output from a UEFI session.')
-if(entries.length){
-if(!u.length)out.push('No Ubuntu entry detected in the pasted list. Check the EFI files before considering repair.')
-if(!w.length)out.push('Windows Boot Manager is absent from this list. Verify Windows access before any change.')
-if(w.some(x=>/ubuntu/i.test(x[3])))out.push('Windows Boot Manager appears redirected to Ubuntu. Stop and verify the original Microsoft loader with support.')
-if(u.length>1)out.push('Multiple Ubuntu entries found. Do not remove duplicates or guess which one works.')
-if(u.length&&order){let pos=order.findIndex(id=>u.some(x=>x[1].toUpperCase()===id));out.push(pos<0?'Ubuntu is listed but absent from BootOrder.':pos===0?'Ubuntu is already first in this snapshot. Compare again after a cold start.':'Ubuntu follows Boot'+order[0]+' in the current order. Test it once with F9.')}
-if(u.some(x=>!x[2]))out.push('An Ubuntu entry appears inactive. Verify it in F9.')
-if(/^BootNext:/im.test(e))out.push('BootNext may override the order once. Compare after the next restart.')
+const EFI_PATHS={ubuntu:'\u005cefi\u005cubuntu\u005cshimx64.efi',windows:'\u005cefi\u005cmicrosoft\u005cboot\u005cbootmgfw.efi'}
+const EFI_LABELS={ubuntu:'ubuntu',windows:'windows boot manager'}
+function parseEFI(raw){
+ const text=typeof raw==='string'?raw:'',provided=!!text.trim(),issues=[],entries=[],headers=Object.create(null),byId=new Map()
+ const idPattern=/^[0-9a-f]{4}$/i,guidPattern=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+ for(const line of text.split(/\r?\n/).map(v=>v.trim())){
+  if(!line)continue
+  const header=line.match(/^Boot(Current|Order|Next)\b/i)
+  if(header){
+   const key=header[1].toLowerCase()
+   if(Object.hasOwn(headers,key)){issues.push('Repeated Boot'+header[1]+' header: paste only one complete snapshot.');continue}
+   const value=line.match(/^Boot(?:Current|Order|Next):[ \t]*(.*)$/i)?.[1]?.trim()??''
+   const ids=value.split(',').map(v=>v.trim().toUpperCase())
+   if(!ids.every(v=>idPattern.test(v))||(key!=='order'&&ids.length!==1)){issues.push('Malformed Boot'+header[1]+' value.');headers[key]=null;continue}
+   if(new Set(ids).size!==ids.length){issues.push('Duplicate IDs in BootOrder.');headers[key]=null;continue}
+   headers[key]=key==='order'?ids:ids[0]
+   continue
+  }
+  if(!/^Boot[0-9a-f]{4}\b/i.test(line))continue
+  const match=line.match(/^Boot([0-9a-f]{4})(\*?)[ \t]+(.+)$/i)
+  if(!match){issues.push('Malformed Boot#### entry.');continue}
+  const [,idRaw,active,body]=match,id=idRaw.toUpperCase()
+  const split=body.search(/[ \t]+(?=[a-z][a-z0-9]*\()/i)
+  const label=(split<0?body:body.slice(0,split)).trim()
+  const device=split<0?'':body.slice(split).trim()
+  const files=[...device.matchAll(/(?:^|\/)File\(([^)\r\n]+)\)/gi)]
+  const disks=[...device.matchAll(/(?:^|\/)HD\(\d+,GPT,([^,)]+),[^,)]+,[^,)]+\)(?=\/|$)/gi)]
+  const path=files.length===1?files[0][1].replaceAll('/','\\').toLowerCase():null
+  const partuuid=disks.length===1&&guidPattern.test(disks[0][1])?disks[0][1].toLowerCase():null
+  const entry={id,active:active==='*',label,path,partuuid}
+  if(byId.has(id))issues.push('Duplicate Boot'+id+' entry; do not guess which record is current.')
+  else byId.set(id,entry)
+  entries.push(entry)
+ }
+ if(provided){
+  if(/EFI variables are not supported|EFI variables are unavailable|efibootmgr:|permission denied|command not found|could not (?:read|prepare|set)|operation not permitted/i.test(text))issues.push('EFI command failed or variables are unavailable. Obtain a fresh UEFI snapshot.')
+  if(!entries.length)issues.push('No readable Boot#### entries. Paste the full verbose output from a UEFI session.')
+  if(!headers.order)issues.push('A complete, valid BootOrder is required.')
+  if(!headers.current)issues.push('A complete, valid BootCurrent is required.')
+  for(const id of headers.order||[])if(!byId.has(id))issues.push('BootOrder references missing Boot'+id+'.')
+  for(const key of ['current','next'])if(headers[key]&&!byId.has(headers[key]))issues.push('Boot'+(key==='current'?'Current':'Next')+' references missing Boot'+headers[key]+'.')
+ }
+ const role=name=>entries.filter(entry=>entry.label.toLowerCase()===EFI_LABELS[name]||entry.path===EFI_PATHS[name])
+ return {provided,issues,entries,byId,order:headers.order||[],current:headers.current||null,hasNext:Object.hasOwn(headers,'next'),ubuntu:role('ubuntu'),windows:role('windows')}
 }
-if(d.f9==='Missing')out.push('Ubuntu is missing in F9. Use the one-time EFI file option in Windows recovery if available.')
-if(d.files==='Missing files')out.push('Confirm the correct EFI partition is mounted. Missing files need a reviewed repair plan.')
-if(/failed to communicate|couldn.t communicate|driver.library version mismatch|no devices were found/i.test(d.gpu||''))out.push('NVIDIA reported a driver or device problem. Compare the running kernel with an older working kernel. This does not explain an absent firmware entry.')
-if(late())out.push('GRUB was reached. Check the kernel and graphics driver before changing firmware.')
-else if(d.sym===symptoms[4])out.push('Compare BootOrder before and after power-off. A reset can occur even when Ubuntu files are intact.')
-else if(d.sym===symptoms[2])out.push('GRUB starts but cannot load normally. Record the exact error and inspect the files.')
-else if(!out.length)out.push('Check whether Ubuntu appears in HP’s F9 menu. A Windows startup alone cannot identify the cause.')
-if(d.lock==='On')out.push('BitLocker is on. Verify access to your recovery key offline before any boot test.')
-return out.join('\n\n')}
+function entryMatches(entry,role){return !!entry&&entry.label.toLowerCase()===EFI_LABELS[role]&&entry.path===EFI_PATHS[role]&&!!entry.partuuid}
+function diagnose(){
+ let out=[],efi=parseEFI(d.efi),{ubuntu,windows,order}=efi
+ if(d.mode==='Legacy')out.push('Legacy mode reported. Confirm UEFI access before interpreting any EFI entries. Do not switch modes.')
+ out.push(...efi.issues)
+ if(efi.entries.length){
+  for(const [role,list,label] of [['ubuntu',ubuntu,'Ubuntu'],['windows',windows,'Windows Boot Manager']]){
+   if(!list.length)out.push(label+' is absent from the snapshot. Check the installed EFI partition before considering repair.')
+   else if(list.length!==1)out.push('Multiple '+label+' candidates found. Do not remove duplicates or guess which one works.')
+   else{
+    const entry=list[0]
+    if(!entryMatches(entry,role))out.push(label+' has an unverified label, GPT partition or loader path. Stop before changing firmware.')
+    if(!entry.active)out.push(label+' entry is inactive. Do not change it without a reviewed plan.')
+    if(!order.includes(entry.id))out.push(label+' is not in BootOrder.')
+   }
+  }
+  if(ubuntu.length===1&&windows.length===1&&order.includes(ubuntu[0].id)&&order.includes(windows[0].id)){
+   out.push(order.indexOf(windows[0].id)<order.indexOf(ubuntu[0].id)?'Windows precedes Ubuntu in this snapshot. Verify both loaders independently before considering any change.':'Ubuntu already precedes Windows in this snapshot. Do not assume changing the order will fix startup.')
+  }
+  if(efi.current)out.push('BootCurrent: '+efi.current+' (the entry reported for the running session).')
+  if(efi.hasNext)out.push('BootNext is present and may override BootOrder once. Obtain a fresh snapshot after it clears naturally; do not delete it.')
+ }
+ if(d.f9==='Missing')out.push('Ubuntu is missing in F9. Check the firmware boot menu; use an EFI file option only if firmware offers it and the installed partition is identified.')
+ if(d.files==='Missing files'||d.files==='EFI partition not mounted')out.push('Confirm the correct EFI partition is mounted. Missing or unverified files need a reviewed repair plan.')
+ if(/failed to communicate|couldn.t communicate|driver.library version mismatch|no devices were found/i.test(d.gpu||''))out.push('NVIDIA reported a driver or device problem. Compare the running kernel with an older working kernel. This does not explain an absent firmware entry.')
+ if(late())out.push('GRUB was reached. Check the kernel and graphics driver before changing firmware.')
+ else if(d.sym===symptoms[4])out.push('Compare BootOrder before and after power-off. A reset can occur even when Ubuntu files are intact.')
+ else if(d.sym===symptoms[2])out.push('GRUB starts but cannot load normally. Record the exact error and inspect the files.')
+ else if(!out.length)out.push('Check whether Ubuntu appears in HP’s F9 menu. A Windows startup alone cannot identify the cause.')
+ if(d.lock==='On')out.push('BitLocker is on. Verify access to your recovery key offline before any boot test.')
+ return out.join('\n\n')
+}
 function late(){return d.sym===symptoms[3]||d.grub==='Menu then black screen'}
 function diagnosis(){
 let head=['Boot symptoms','BIOS / UEFI settings','Firmware boot entries','GRUB & EFI files','Kernel & NVIDIA','Screenshots'][page],desc=['What happens when you turn on your laptop?','Record your current settings without changing them.','Run this in installed Ubuntu and paste the complete output.','Use installed Ubuntu. Confirm the EFI mount before reading files.','Check the running kernel and graphics driver in Ubuntu.','Attach photos of boot errors, firmware screens or command output.'][page]
@@ -70,8 +124,8 @@ const groups=['Windows recovery','Ubuntu recovery','Verify both systems'],steps=
 ['Confirm the default again','Restart from Windows without using F9. Record which OS starts. If the order reverted, keep the working F9 route and export both snapshots for HP support. Avoid repeated writes or replacing the fallback loader.']
 ]]
 function check(k,t){return '<label class="flex check"><input data-key="'+k+'" type=checkbox '+(d[k]?'checked':'')+'>'+esc(t)+'</label>'}
-function blocked(){return !/Ubuntu follows Boot/.test(diagnose())||d.mode!=='UEFI'||late()||d.grub==='Rescue prompt'||d.f9!=='Listed and boots Ubuntu'||d.files!=='shimx64.efi and grubx64.efi present'||[symptoms[2],symptoms[4]].includes(d.sym)||/redirected|absent|inactive|Multiple Ubuntu|already first|No Ubuntu|BootNext|unavailable|No readable/.test(diagnose())}
-function gate(){return note('Changing the saved UEFI order can trigger BitLocker recovery or change access to Windows. Never delete an entry, replace EFI files, disable Secure Boot or format a partition.',true)+(blocked()?note('Keep the current settings. Confirm UEFI mode, a working F9 Ubuntu boot and both Ubuntu loaders in Diagnose. Paste the current BootOrder and entries showing Ubuntu behind Windows. Resolve any conflicting evidence or recurring reset first.'):check('ready','I verified both OS loaders work, saved the original order, backed up files and secured recovery access.')+(d.ready?note('Tap Esc then F10. If Boot Options shows both distinct entries, move only Ubuntu above Windows Boot Manager in UEFI Boot Order. Keep all other entries. Review before saving. If unavailable, exit without saving. To undo, restore the photographed order in F10. Use F9 for Windows if needed.',true):''))}
+function blocked(){return true}
+function gate(){return note('Firmware modifications are temporarily blocked until the structured safety checks are complete. Continue with read-only diagnostics and preserve both OS loaders.',true)}
 function recovery(){
 return '<small>Guided recovery</small><h2>'+groups[page]+'</h2><p>Use the path for the system you can open. Mark only checks you actually performed.</p>'+note(diagnose())+note('Before boot tests, back up important data and confirm access to any BitLocker key. Stop if a disk is missing or a command gives an unexpected error.',true)+steps[page].map(([title,text,...cmds],i)=>{
 let id=page+'_'+i;names['r'+id]='Results or changes'
