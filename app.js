@@ -7,6 +7,7 @@ let d={images:[],done:[]},tab=0,page=0
 try{Object.assign(d,JSON.parse(localStorage.bootpath||'{}'))}catch{}
 // Safety consent is never carried over into a new browser session.
 d.readyV2=false
+d.keyVerified=false
 function save(){try{localStorage.bootpath=JSON.stringify(d);$('#saved').innerHTML=ic('cloud')+'Saved locally';return true}catch{$('#saved').textContent='Unsaved • storage full or blocked';return false}}
 save()
 const symptoms=['Boots straight to Windows','Ubuntu missing from boot menu','GRUB error or rescue prompt','Black screen after GRUB','Boot order keeps resetting','Other boot issue']
@@ -68,6 +69,13 @@ function parseEFI(raw){
  return {provided,issues,entries,byId,order:headers.order||[],current:headers.current||null,hasNext:Object.hasOwn(headers,'next'),ubuntu:role('ubuntu'),windows:role('windows')}
 }
 function entryMatches(entry,role){return !!entry&&entry.label.toLowerCase()===EFI_LABELS[role]&&entry.path===EFI_PATHS[role]&&!!entry.partuuid}
+const protection=['Fully decrypted','Encrypted — protection on','Encrypted — protection suspended']
+function recoveryReady(){
+ return d.lock===protection[0] || (protection.slice(1).includes(d.lock) && d.keyVerified===true)
+}
+function recoveryWarning(){
+ return 'Pause boot tests. In Diagnose → BIOS / UEFI, check Windows encryption and confirm recovery access. If uncertain, stop and seek help. Never enter a key here.'
+}
 function diagnose(){
  let out=[],efi=parseEFI(d.efi),{ubuntu,windows,order}=efi
  if(!hasInstalledUbuntu()&&efi.provided)out.push('Saved EFI snapshot is historical until installed Ubuntu access is confirmed. Do not use it for boot-order changes.')
@@ -90,14 +98,14 @@ function diagnose(){
   if(efi.current)out.push('BootCurrent: '+efi.current+' (the entry reported for the running session).')
   if(efi.hasNext)out.push('BootNext is present and may override BootOrder once. Obtain a fresh snapshot after it clears naturally; do not delete it.')
  }
- if(d.f9==='Missing')out.push('Ubuntu is missing in F9. Check the firmware boot menu; use an EFI file option only if firmware offers it and the installed partition is identified.')
+ if(recoveryReady()&&d.f9==='Missing')out.push('Ubuntu is missing in F9. Check the firmware boot menu; use an EFI file option only if firmware offers it and the installed partition is identified.')
  if(d.files==='Missing files'||d.files==='EFI partition not mounted')out.push('Confirm the correct EFI partition is mounted. Missing or unverified files need a reviewed repair plan.')
  if(/failed to communicate|couldn.t communicate|driver.library version mismatch|no devices were found/i.test(d.gpu||''))out.push('NVIDIA reported a driver or device problem. Compare the running kernel with an older working kernel. This does not explain an absent firmware entry.')
  if(late())out.push('GRUB was reached. Check the kernel and graphics driver before changing firmware.')
  else if(d.sym===symptoms[4])out.push('Compare BootOrder before and after power-off. A reset can occur even when Ubuntu files are intact.')
  else if(d.sym===symptoms[2])out.push('GRUB starts but cannot load normally. Record the exact error and inspect the files.')
- else if(!out.length)out.push('Check whether Ubuntu appears in HP’s F9 menu. A Windows startup alone cannot identify the cause.')
- if(d.lock==='On')out.push('BitLocker is on. Verify access to your recovery key offline before any boot test.')
+ else if(recoveryReady()&&!out.length)out.push('Check whether Ubuntu appears in HP’s F9 menu. A Windows startup alone cannot identify the cause.')
+ if(!recoveryReady())out.unshift(recoveryWarning())
  return out.join('\n\n')
 }
 function late(){return d.sym===symptoms[3]||d.grub==='Menu then black screen'}
@@ -105,7 +113,7 @@ function diagnosis(){
 let head=['Boot symptoms','BIOS / UEFI settings','Firmware boot entries','GRUB & EFI files','Kernel & NVIDIA','Screenshots'][page],desc=['What happens when you turn on your laptop?','Record your current settings without changing them.','Collect output only from the installed Ubuntu terminal when accessible.','Use installed Ubuntu if accessible. Never use a live USB mount as installed-system evidence.','Check the running kernel and graphics driver only in installed Ubuntu.','Attach photos of boot errors, firmware screens or command output.'][page]
 let body=[
 '<div class=tiles>'+symptoms.map((s,i)=>'<label class=tile><i>'+ic(['win','list','terminal','off','loop','more'][i])+'</i>'+s+'<input type=radio name=sym data-key=sym value="'+s+'" '+(d.sym===s?'checked':'')+'></label>').join('')+'</div>'+accessField()+field('notes','Describe what you see, including any error messages…'),
-note('At startup, tap Esc repeatedly. F10 opens setup. Take a photo and exit without saving. Esc then F9 shows boot choices.')+select('mode','UEFI','Legacy')+select('secure','Enabled','Disabled')+select('f9','Listed and boots Ubuntu','Listed but fails','Missing')+select('lock','On','Off')+field('order','List all options in order, including OS Boot Manager.'),
+note('Before restarting, back up files and confirm encryption and recovery access below. At startup, tap Esc repeatedly. F10 opens setup. Take a photo and exit without saving. Esc then F9 shows boot choices.')+select('mode','UEFI','Legacy')+select('secure','Enabled','Disabled')+select('f9','Listed and boots Ubuntu','Listed but fails','Missing')+note('In Windows, check manage-bde -status C: for the OS volume. Select Fully decrypted only when Conversion Status says Fully Decrypted. Protection Off alone can mean suspended encryption. For a pending conversion or uncertain status, leave Unknown.')+select('lock',...protection)+(protection.slice(1).includes(d.lock)?check('keyVerified','I can access the matching recovery key privately on another device, including while protection is suspended. Never paste it here.'):'')+field('order','List all options in order, including OS Boot Manager.'),
 ubuntuCommands(cmd('sudo efibootmgr -v'))+field('efi','BootCurrent, BootOrder and all Boot entries…')+'<div class=note id=analysis>'+esc(diagnose())+'</div>',
 ubuntuCommands(cmd('findmnt -rn --mountpoint /boot/efi -o TARGET,SOURCE,FSTYPE')+cmd('lsblk -nrpo PATH,PARTUUID')+cmd('sudo ls -l /boot/efi/EFI/ubuntu/shimx64.efi /boot/efi/EFI/ubuntu/grubx64.efi /boot/efi/EFI/Microsoft/Boot/bootmgfw.efi')+cmd('ls -l /boot/grub/grub.cfg'))+select('grub','No menu','Menu appears','Rescue prompt','Menu then black screen')+select('files','shimx64.efi and grubx64.efi present','Missing files','EFI partition not mounted')+field('listing','Paste the output or errors…'),
 ubuntuCommands(cmd('uname -r')+cmd('nvidia-smi')+cmd('mokutil --sb-state')+cmd('journalctl -b -k --no-pager | grep -Ei "nvidia|nouveau|drm|secure boot" | tail -60'))+field('kernel','Kernel version…')+field('gpu','Driver version, Secure Boot status and relevant errors…'),
@@ -168,7 +176,7 @@ function gateReasons(){
  if(!hasInstalledUbuntu())reasons.push('Installed Ubuntu desktop or TTY access is required for current EFI evidence.')
  if(d.mode!=='UEFI')reasons.push('Confirm installed Ubuntu was started in UEFI mode.')
  if(!['Enabled','Disabled'].includes(d.secure))reasons.push('Record the current Secure Boot state without changing it.')
- if(!['On','Off'].includes(d.lock))reasons.push('Check BitLocker protection and encryption in Windows before proceeding.')
+ if(!recoveryReady())reasons.push(recoveryWarning())
  if(d.sym!==symptoms[0])reasons.push('This optional action applies only when normal startup goes directly to Windows. Other symptoms need diagnosis, not a boot-order change.')
  if(late()||d.grub==='Rescue prompt')reasons.push('Resolve the GRUB or post-GRUB failure before considering firmware changes.')
  if(d.f9!=='Listed and boots Ubuntu')reasons.push('Verify that F9 starts the intended installed Ubuntu.')
@@ -199,6 +207,7 @@ function gate(){
 }
 function recovery(){
 return '<small>Guided recovery</small><h2>'+groups[page]+'</h2><p>Choose the system you can actually open. Record only actual observations. Passing a command is not proof of a successful boot.</p>'+accessField()+note(diagnose())+note('Before boot tests, back up important data and confirm access to any BitLocker key. Stop if a disk is missing or a command gives an unexpected error.',true)+steps[page].map(([title,text,...cmds],i)=>{
+if(!recoveryReady()&&(page===2||['0_2','0_3','1_2','1_3'].includes(page+'_'+i)))return i===0||i===2&&page!==2?note(recoveryWarning(),true):''
 let id=page+'_'+i;names['r'+id]='Results or changes'
 return '<details '+(i===steps[page].findIndex((_,j)=>!['Passed','Not applicable'].includes(outcome(page+'_'+j)))?'open':'')+'><summary>'+('['+outcome(id)+'] ')+title+'</summary><br><p>'+text+'</p>'+(id==='1_3'?'<div id=boot-order-gate>'+gate()+'</div>':'')+(page===2&&!hasInstalledUbuntu()?(cmds.length?note('Run installed Ubuntu commands only after access is restored.'):'' ):cmds.map((c,j)=>cmd(c)+check('c'+id+j,'Command run')).join(''))+field('r'+id,'What happened? Include errors, changes or why you skipped this.')+outcomeField(id)+'</details>'}).join('')+'<footer class=row><button class=btn onclick="go(2)">View report</button>'+(page===0||page===1?'<button class=primary onclick="go(1,2)">Verify both systems</button>':'<button class=primary onclick="go(2)">Review results</button>')+'</footer>'}
 function report(){
@@ -223,8 +232,9 @@ $('article').innerHTML=tab===0?diagnosis():tab===1?recovery():summary()
 let active=$('.links .on');if(active) $('.links').scrollLeft=active.offsetLeft-30
 }
 document.addEventListener('input',e=>{let a=e.target,k=a.dataset.key;if(!k)return;const previous=d[k];d[k]=a.type==='checkbox'?a.checked:a.value;if(k!=='readyV2')d.readyV2=false;
-if(['sym','mode','secure','lock','f9','grub','files','listing','efi','order','changes'].includes(k)&&a.value!==previous)invalidateBootResults();
+if(k==='lock')d.keyVerified=false;
+if(['keyVerified','sym','mode','secure','lock','f9','grub','files','listing','efi','order','changes'].includes(k)&&a.value!==previous)invalidateBootResults();
 if(k==='r2_0'||k==='r2_1'){const key='o'+k.slice(1);d[key]='Not attempted';const outcomeControl=$('[data-key="'+key+'"]');if(outcomeControl)outcomeControl.value='Not attempted'}
 if(k==='access'&&['GRUB only','Neither system accessible'].includes(d.access))invalidateBootResults();
-save();if(k==='access'){if(tab===1)page=preferred();render();return}const safetyPanel=$('#boot-order-gate');if(safetyPanel)safetyPanel.innerHTML=gate();if($('#analysis'))$('#analysis').textContent=diagnose();if($('#report'))$('#report').textContent=report();if($('#boot-status'))$('#boot-status').innerHTML=note(bootResult(),!verifiedBoots());if($('#step-results'))$('#step-results').innerHTML=summaryStepResults();if($('#remaining-status'))$('#remaining-status').textContent=remaining();if(/^o\d/.test(k)){let open=[...document.querySelectorAll('details')].map(x=>x.open);render();document.querySelectorAll('details').forEach((x,i)=>x.open=open[i])}})
+save();if(k==='lock'){render();return}if(k==='access'){if(tab===1)page=preferred();render();return}const safetyPanel=$('#boot-order-gate');if(safetyPanel)safetyPanel.innerHTML=gate();if($('#analysis'))$('#analysis').textContent=diagnose();if($('#report'))$('#report').textContent=report();if($('#boot-status'))$('#boot-status').innerHTML=note(bootResult(),!verifiedBoots());if($('#step-results'))$('#step-results').innerHTML=summaryStepResults();if($('#remaining-status'))$('#remaining-status').textContent=remaining();if(/^o\d/.test(k)){let open=[...document.querySelectorAll('details')].map(x=>x.open);render();document.querySelectorAll('details').forEach((x,i)=>x.open=open[i])}})
 render()
