@@ -4,12 +4,61 @@ terminal:'M5 6l6 6-6 6M13 18h7',pulse:'M2 12h5l3-8 4 16 3-8h5',tool:'M14 6a5 5 0
 function ic(k){return k==='win'?'<svg viewBox="0 0 20 20" fill="#2695fa"><path d="M1 1h8.4v8.4H1zM10.6 1H19v8.4h-8.4zM1 10.6h8.4V19H1zM10.6 10.6H19V19h-8.4z"/></svg>':'<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="'+paths[k]+'"/></svg>'}
 $('#logo').innerHTML=ic('terminal');$('#win').innerHTML=ic('win');$('#help').innerHTML=ic('help');$('#help').onclick=()=>$('dialog').showModal()
 let d={images:[],done:[]},tab=0,page=0
-try{Object.assign(d,JSON.parse(localStorage.bootpath||'{}'))}catch{}
-// Safety consent is never carried over into a new browser session.
-d.readyV2=false
-d.keyVerified=false
-function save(){try{localStorage.bootpath=JSON.stringify(d);$('#saved').innerHTML=ic('cloud')+'Saved locally';return true}catch{$('#saved').textContent='Unsaved • storage full or blocked';return false}}
-save()
+const version=1
+let storageLocked=false
+function validImage(v){
+ return typeof v==='string'&&/^data:image\/(?:png;base64,iVBORw0KGgo|jpeg;base64,\/9j\/|webp;base64,UklGR)[a-zA-Z0-9+/]*={0,2}$/.test(v)
+}
+function restore(){
+ try{
+  const raw=localStorage.getItem('bootpath')
+  if(raw===null){$('#saved').textContent='No saved session';return}
+  const record=JSON.parse(raw)
+  if(!record||typeof record!=='object'||Array.isArray(record))throw Error()
+  if(Object.hasOwn(record,'version')&&record.version!==version)throw Error()
+  const clean={images:[],done:[]}
+  for(const [key,value] of Object.entries(record)){
+   if(key==='images'){
+    if(!Array.isArray(value)||!value.every(validImage)||value.join('').length>2700000)throw Error()
+    clean.images=value
+   }else if(key==='done'){
+    if(!Array.isArray(value)||!value.every(i=>Number.isInteger(i)&&i>=0&&i<6))throw Error()
+    clean.done=[...new Set(value)]
+   }else if(Object.hasOwn(names,key)||key==='changes'||/^r[0-3]_\d$/.test(key)){
+    if(typeof value!=='string')throw Error()
+    clean[key]=value
+   }else if(/^o[0-3]_\d$/.test(key)){
+    if(!outcomes.includes(value))throw Error()
+    clean[key]=value
+   }else if(/^c[0-3]_\d\d$/.test(key)&&typeof value==='boolean')clean[key]=value
+  }
+  d=clean
+  $('#saved').textContent='Restored locally'
+  if(!Object.hasOwn(record,'version'))save()
+ }catch{
+  storageLocked=true
+  $('#saved').textContent='Unreadable session • edits unsaved. Clear local session in Summary to retry.'
+ }
+}
+function save(){
+ if(storageLocked)return false
+ try{
+  localStorage.setItem('bootpath',JSON.stringify({...d,version,readyV2:false,keyVerified:false}))
+  $('#saved').innerHTML=ic('cloud')+'Saved locally'
+  return true
+ }catch{$('#saved').textContent='Unsaved • storage full or blocked';return false}
+}
+function resetData(){
+ if(!confirm('Delete this local session, including unreadable data, notes and screenshots? Export your text report first.'))return
+ try{
+  localStorage.removeItem('bootpath')
+  if(localStorage.getItem('bootpath')!==null)throw Error()
+ }catch{$('#saved').textContent='Clear failed • local data may remain';return}
+ storageLocked=false
+ d={images:[],done:[]}
+ $('#saved').textContent='Local session cleared'
+ go(0)
+}
 const symptoms=['Boots straight to Windows','Ubuntu missing from boot menu','GRUB error or rescue prompt','Black screen after GRUB','Boot order keeps resetting','Other boot issue']
 const accessOptions=['Windows desktop','Installed Ubuntu desktop','Installed Ubuntu TTY','Both installed systems accessible','GRUB only','Ubuntu live USB only','Neither system accessible']
 function hasWindows(){return ['Windows desktop','Both installed systems accessible'].includes(d.access)}
@@ -225,7 +274,6 @@ function remaining(){
 function download(){let a=document.createElement('a');a.href=URL.createObjectURL(new Blob([report()],{type:'text/plain'}));a.download='Bootpath-recovery.txt';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000)}
 function summaryStepResults(){return (steps.flatMap((g,p)=>g.map(([t],i)=>{let id=p+'_'+i;return outcome(id)!=='Not attempted'||d['r'+id]?'<b>'+esc(t)+' ['+outcome(id)+']</b><pre>'+esc(d['r'+id]||'No observation recorded')+'</pre>':''})).join('')||'<p>No results recorded yet.</p>')}
 function summary(){return '<div class=row><h2>Recovery summary</h2><button class=primary onclick="download()">'+ic('down')+' Export text</button></div>'+note(diagnose())+'<label class=field>What changed<textarea data-key=changes placeholder="Record any changes you made and how to reverse them…">'+esc(d.changes)+'</textarea></label>'+'<div id=boot-status>'+note(bootResult(),!verifiedBoots())+'</div>'+'<h3>Step results</h3>'+ '<div id=step-results>'+summaryStepResults()+'</div>'+'<h3>Remaining steps</h3><p>Follow only the checks that apply to your situation.</p><pre id=remaining-status>'+esc(remaining())+'</pre><details><summary>Full text report</summary><pre id=report>'+esc(report())+'</pre></details><p class=muted>Review the report for identifiers before sharing. Images stay in this browser.</p><button class=btn onclick="resetData()">Clear local session</button>'}
-function resetData(){if(confirm('Permanently delete all local notes, checklists and screenshots? Export your text report first.')){d={images:[],done:[]};save();go(0)}}
 function go(t,p=0){tab=t;page=t===1&&!availableGroup(p)?preferred():p;render();window.scrollTo(0,0)}
 function render(){
 $('nav').innerHTML=['Diagnose','Recovery','Summary'].map((v,i)=>'<button class="'+(tab===i?'on':'')+'" onclick="go('+i+','+(i===1?preferred():0)+')">'+ic(['pulse','tool','doc'][i])+v+'</button>').join('')
@@ -241,4 +289,5 @@ if(['o2_0','o2_1','r2_0','r2_1'].includes(k))d.o2_2='Not attempted';
 if(k==='r2_0'||k==='r2_1'||k==='r2_2'){const key='o'+k.slice(1);d[key]='Not attempted';const outcomeControl=$('[data-key="'+key+'"]');if(outcomeControl)outcomeControl.value='Not attempted'}
 if(k==='access'&&['GRUB only','Neither system accessible'].includes(d.access))invalidateBootResults();
 save();if(k==='lock'){render();return}if(k==='access'){if(tab===1)page=preferred();render();return}const safetyPanel=$('#boot-order-gate');if(safetyPanel)safetyPanel.innerHTML=gate();if($('#analysis'))$('#analysis').textContent=diagnose();if($('#report'))$('#report').textContent=report();if($('#boot-status'))$('#boot-status').innerHTML=note(bootResult(),!verifiedBoots());if($('#step-results'))$('#step-results').innerHTML=summaryStepResults();if($('#remaining-status'))$('#remaining-status').textContent=remaining();if(/^o\d/.test(k)){let open=[...document.querySelectorAll('details')].map(x=>x.open);render();document.querySelectorAll('details').forEach((x,i)=>x.open=open[i])}})
+restore()
 render()
