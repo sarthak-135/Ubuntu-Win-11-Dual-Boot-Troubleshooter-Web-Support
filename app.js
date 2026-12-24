@@ -4,7 +4,7 @@ terminal:'M5 6l6 6-6 6M13 18h7',pulse:'M2 12h5l3-8 4 16 3-8h5',tool:'M14 6a5 5 0
 function ic(k){return k==='win'?'<svg viewBox="0 0 20 20" fill="#2695fa"><path d="M1 1h8.4v8.4H1zM10.6 1H19v8.4h-8.4zM1 10.6h8.4V19H1zM10.6 10.6H19V19h-8.4z"/></svg>':'<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="'+paths[k]+'"/></svg>'}
 $('#logo').innerHTML=ic('terminal');$('#win').innerHTML=ic('win');$('#help').innerHTML=ic('help');$('#help').onclick=()=>$('dialog').showModal()
 let d={images:[],done:[]},tab=0,page=0
-const version=1
+const version=2
 let storageLocked=false
 function validImage(v){
  return typeof v==='string'&&/^data:image\/(?:png;base64,iVBORw0KGgo|jpeg;base64,\/9j\/|webp;base64,UklGR)[a-zA-Z0-9+/]*={0,2}$/.test(v)
@@ -15,10 +15,13 @@ function restore(){
   if(raw===null){$('#saved').textContent='No saved session';return}
   const record=JSON.parse(raw)
   if(!record||typeof record!=='object'||Array.isArray(record))throw Error()
-  if(Object.hasOwn(record,'version')&&record.version!==version)throw Error()
+  if(Object.hasOwn(record,'version')&&![1,version].includes(record.version))throw Error()
   const clean={images:[],done:[]}
   for(const [key,value] of Object.entries(record)){
-   if(key==='images'){
+   if(key==='snapshots'){
+    if(!Array.isArray(value)||!value.every(x=>x&&typeof x.at==='string'&&new Date(x.at).toISOString()===x.at&&typeof x.efi==='string'&&typeof x.order==='string'))throw Error()
+    clean.snapshots=value.map(({at,efi,order})=>({at,efi,order}))
+   }else if(key==='images'){
     if(!Array.isArray(value)||!value.every(validImage)||value.join('').length>2700000)throw Error()
     clean.images=value
    }else if(key==='done'){
@@ -34,7 +37,7 @@ function restore(){
   }
   d=clean
   $('#saved').textContent='Restored locally'
-  if(!Object.hasOwn(record,'version'))save()
+  if(record.version!==version)save()
  }catch{
   storageLocked=true
   $('#saved').textContent='Unreadable session • edits unsaved. Clear local session in Summary to retry.'
@@ -49,7 +52,7 @@ function save(){
  }catch{$('#saved').textContent='Unsaved • storage full or blocked';return false}
 }
 function resetData(){
- if(!confirm('Delete this local session, including unreadable data, notes and screenshots? Export your text report first.'))return
+ if(!confirm('Delete this local session, including unreadable data, notes, firmware history and screenshots? Export your text report first.'))return
  try{
   localStorage.removeItem('bootpath')
   if(localStorage.getItem('bootpath')!==null)throw Error()
@@ -163,13 +166,62 @@ let head=['Boot symptoms','BIOS / UEFI settings','Firmware boot entries','GRUB &
 let body=[
 '<div class=tiles>'+symptoms.map((s,i)=>'<label class=tile><i>'+ic(['win','list','terminal','off','loop','more'][i])+'</i>'+s+'<input type=radio name=sym data-key=sym value="'+s+'" '+(d.sym===s?'checked':'')+'></label>').join('')+'</div>'+accessField()+select('desired','Ubuntu','Windows')+field('notes','Describe what you see, including any error messages…'),
 note('Before restarting, back up files and confirm encryption and recovery access below. At startup, tap Esc repeatedly. F10 opens setup. Take a photo and exit without saving. Esc then F9 shows boot choices.')+select('mode','UEFI','Legacy')+select('secure','Enabled','Disabled')+select('f9','Listed and boots Ubuntu','Listed but fails','Missing')+note('In Windows, check manage-bde -status C: for the OS volume. Select Fully decrypted only when Conversion Status says Fully Decrypted. Protection Off alone can mean suspended encryption. For a pending conversion or uncertain status, leave Unknown.')+select('lock',...protection)+(protection.slice(1).includes(d.lock)?check('keyVerified','I can access the matching recovery key privately on another device, including while protection is suspended. Never paste it here.'):'')+field('order','List all options in order, including OS Boot Manager.'),
-ubuntuCommands(cmd('sudo efibootmgr -v'))+field('efi','BootCurrent, BootOrder and all Boot entries…')+'<div class=note id=analysis>'+esc(diagnose())+'</div>',
+ubuntuCommands(cmd('sudo efibootmgr -v'))+field('efi','BootCurrent, BootOrder and all Boot entries…')+'<div class=note id=analysis>'+esc(diagnose())+'</div>'+historyPanel(),
 ubuntuCommands(cmd('findmnt -rn --mountpoint /boot/efi -o TARGET,SOURCE,FSTYPE')+cmd('lsblk -nrpo PATH,PARTUUID')+cmd('sudo ls -l /boot/efi/EFI/ubuntu/shimx64.efi /boot/efi/EFI/ubuntu/grubx64.efi /boot/efi/EFI/Microsoft/Boot/bootmgfw.efi')+cmd('ls -l /boot/grub/grub.cfg'))+select('grub','No menu','Menu appears','Rescue prompt','Menu then black screen')+select('files','shimx64.efi and grubx64.efi present','Missing files','EFI partition not mounted')+field('listing','Paste the output or errors…'),
 ubuntuCommands(cmd('uname -r')+cmd('nvidia-smi')+cmd('mokutil --sb-state')+cmd('journalctl -b -k --no-pager | grep -Ei "nvidia|nouveau|drm|secure boot" | tail -60')+cmd('journalctl --list-boots')+cmd('journalctl -b -1 -k --no-pager | grep -Ei "nvidia|nouveau|drm|secure boot" | tail -60')+note('Use -1 only if the immediately previous boot is the affected boot. Missing tools, permissions or logs leave the diagnosis unresolved. Record errors and stop before making changes.'))+field('kernel','Kernel version…')+field('gpu','Driver version, Secure Boot status and relevant errors…'),
 note('Images stay in this browser and are for your reference. Redact recovery keys and personal details first. PNG, JPEG or WebP, up to 2 MB total.')+'<input type=file multiple accept="image/png,image/jpeg,image/webp" aria-label="Add screenshots" onchange="addPics(this)">'+d.images.map((v,i)=>'<figure><img alt="Boot screenshot '+(i+1)+'" src="'+esc(v)+'"><button onclick="removePic('+i+')">Remove screenshot</button></figure>').join('')+field('caption','Describe the important text in your images…')
 ][page]
 return '<small>Step '+(page+1)+' of 6</small><h2>'+head+'</h2><p>'+desc+'</p>'+body+'<footer class=row><button class=btn onclick="go(0,'+(page-1)+')" '+(!page?'disabled':'')+'>Back</button><button class=primary onclick="advance()">'+(page===5?'View recovery plan':'Continue')+'</button></footer>'}
-async function addPics(el){for(const f of el.files){if(!['image/png','image/jpeg','image/webp'].includes(f.type)||d.images.join('').length*0.75+f.size>2000000){alert('Unsupported image or over 2 MB total. Try a smaller crop.');continue}let v=await new Promise(r=>{let a=new FileReader;a.onloadend=()=>r(a.result);a.readAsDataURL(f)});if(v){d.images.push(v);if(!save()){d.images.pop();alert('Storage unavailable. Image was not saved.')}}}render()}
+function snapshotText(){
+ return (d.snapshots||[]).map(({at,efi,order},i)=>(i?'Follow-up':'Baseline')+' • '+at+'\nFirmware order: '+order+'\n'+efi).join('\n\n')
+}
+function historyPanel(){
+ return '<h3>Firmware history</h3>'+note('Save the first observation before making changes. History is for comparison only. Only the current fields are evaluated. Never paste recovery keys.')+
+ '<button class=btn onclick="capture()">Save current snapshot</button>'+
+ (d.snapshots?.length?'<details><summary>Compare saved snapshots ('+d.snapshots.length+')</summary><pre>'+esc(snapshotText())+'</pre></details><button class=btn onclick="clearHistory()">Clear history</button>':'')
+}
+function capture(){
+ const efi=(d.efi||'').trim(),order=(d.order||'').trim()
+ const old=d.snapshots||[],last=old.at(-1)
+ if(!efi&&!order)return alert('Enter EFI output or firmware order first.')
+ if(last&&last.efi===efi&&last.order===order)return alert('Unchanged since the last snapshot.')
+ d.snapshots=[...old,{at:new Date().toISOString(),efi,order}]
+ if(!save()){d.snapshots=old;return alert('Snapshot could not be saved.')}
+ render()
+}
+function clearHistory(){
+ if(!confirm('Delete all saved snapshots? Current fields will remain.'))return
+ const old=d.snapshots
+ d.snapshots=[]
+ if(!save()){d.snapshots=old;return alert('History could not be cleared.')}
+ render()
+}
+async function addPics(el){
+ const session=d
+ for(const f of Array.from(el.files)){
+  try{
+   if(!['image/png','image/jpeg','image/webp'].includes(f.type)||f.size>2000000)throw Error()
+   const v=await new Promise((resolve,reject)=>{
+    const reader=new FileReader()
+    reader.onerror=reader.onabort=reject
+    reader.onload=()=>resolve(reader.result)
+    reader.readAsDataURL(f)
+   })
+   if(!validImage(v))throw Error()
+   const img=new Image()
+   img.src=v
+   await img.decode()
+   if(session!==d)return
+   if(img.naturalWidth*img.naturalHeight>20000000||(d.images.join('').length+v.length)*.75>2000000)throw Error()
+   d.images.push(v)
+   if(!save()){d.images.pop();alert('Image could not be saved.')}
+  }catch{alert('Unreadable or oversized image. Use a smaller PNG, JPEG or WebP crop under the 2 MB total.')}
+ }
+ render()
+}
+function limitedReport(){
+ return 'Bootpath • limited report (no notes, identifiers, logs or images)\n'+steps.flatMap((g,p)=>g.map(([title],i)=>title+' — '+outcome(p+'_'+i))).join('\n')
+}
 function removePic(i){if(confirm('Remove this screenshot from the local record?')){d.images.splice(i,1);save();render()}}
 function advance(){if(!d.done.includes(page))d.done.push(page);save();page===5?go(1,preferred()):go(0,page+1)}
 function preferred(){return hasInstalledUbuntu()?1:hasWindows()?0:3}
@@ -264,16 +316,18 @@ return '<details '+(i===steps[page].findIndex((_,j)=>!['Passed','Not applicable'
 function report(){
 let text='HP OMEN 16 • Ubuntu 24.04 LTS / Windows 11\n\n'+Object.keys(names).filter(k=>!/^r\d/.test(k)&&d[k]).map(k=>names[k]+' — '+d[k]).join('\n')+'\nScreenshots stored separately — '+d.images.length+'\n\nAssessment\n'+diagnose()+'\n\nChanges recorded\n'+(d.changes||'No changes recorded.')+'\n\n'
 steps.forEach((g,p)=>{text+=groups[p]+'\n';g.forEach(([t,desc,...cmds],i)=>{let id=p+'_'+i;text+='['+outcome(id)+'] '+t+'\n'+cmds.map((c,j)=>(d['c'+id+j]?'  [Run] ':'  [Unchecked] ')+c+'\n').join('')+(d['r'+id]?d['r'+id]+'\n':'')});text+='\n'})
-return text+'Boot verification\n'+bootResult()+'\n\nRemaining steps (where applicable)\n'+remaining()}
+return text+'Firmware history (historical only)\n'+(snapshotText()||'None')+'\n\nBoot verification\n'+bootResult()+'\n\nRemaining steps (where applicable)\n'+remaining()}
 function remaining(){
  const pending=steps.flatMap((g,p)=>g.map(([t],i)=>{const id=p+'_'+i,status=outcome(id);return availableGroup(p)&&!['Passed','Not applicable'].includes(status)||['Failed','Blocked'].includes(status)?groups[p]+' • '+t+' ['+status+']':''})).filter(Boolean)
  if(outcome('2_2')!=='Passed'||!String(d.r2_2||'').trim()||!['Windows','Ubuntu'].includes(d.desired))pending.push('Confirm the intended default after cold starts and a restart. Record the results.')
  if(!verifiedBoots())pending.push('Verify both systems • record a separate successful boot and observation for each installed OS.')
  return pending.join('\n')||'No outstanding applicable steps are marked failed, blocked or unattempted; both boot results are user-recorded. Confirm intended default and persistence before concluding recovery.'
 }
-function download(){let a=document.createElement('a');a.href=URL.createObjectURL(new Blob([report()],{type:'text/plain'}));a.download='Bootpath-recovery.txt';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000)}
+function download(full=false){
+ if(full&&!confirm('Full text can contain private notes, device identifiers, logs and firmware history. Review and redact it before sharing. Continue?'))return
+ let a=document.createElement('a');a.href=URL.createObjectURL(new Blob([full?report():limitedReport()],{type:'text/plain'}));a.download='Bootpath-recovery.txt';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000)}
 function summaryStepResults(){return (steps.flatMap((g,p)=>g.map(([t],i)=>{let id=p+'_'+i;return outcome(id)!=='Not attempted'||d['r'+id]?'<b>'+esc(t)+' ['+outcome(id)+']</b><pre>'+esc(d['r'+id]||'No observation recorded')+'</pre>':''})).join('')||'<p>No results recorded yet.</p>')}
-function summary(){return '<div class=row><h2>Recovery summary</h2><button class=primary onclick="download()">'+ic('down')+' Export text</button></div>'+note(diagnose())+'<label class=field>What changed<textarea data-key=changes placeholder="Record any changes you made and how to reverse them…">'+esc(d.changes)+'</textarea></label>'+'<div id=boot-status>'+note(bootResult(),!verifiedBoots())+'</div>'+'<h3>Step results</h3>'+ '<div id=step-results>'+summaryStepResults()+'</div>'+'<h3>Remaining steps</h3><p>Follow only the checks that apply to your situation.</p><pre id=remaining-status>'+esc(remaining())+'</pre><details><summary>Full text report</summary><pre id=report>'+esc(report())+'</pre></details><p class=muted>Review the report for identifiers before sharing. Images stay in this browser.</p><button class=btn onclick="resetData()">Clear local session</button>'}
+function summary(){return '<div class=row><h2>Recovery summary</h2><button class=primary onclick="download()">'+ic('down')+' Export outcomes only</button></div>'+note('Outcomes only omits free text and device details. Full text includes history and notes. Review for identifiers and secrets. Neither export includes images.',true)+'<button class=btn onclick="download(true)">Export full text</button>'+historyPanel()+note(diagnose())+'<label class=field>What changed<textarea data-key=changes placeholder="Record any changes you made and how to reverse them…">'+esc(d.changes)+'</textarea></label>'+'<div id=boot-status>'+note(bootResult(),!verifiedBoots())+'</div>'+'<h3>Step results</h3>'+ '<div id=step-results>'+summaryStepResults()+'</div>'+'<h3>Remaining steps</h3><p>Follow only the checks that apply to your situation.</p><pre id=remaining-status>'+esc(remaining())+'</pre><details><summary>Full text report</summary><pre id=report>'+esc(report())+'</pre></details><p class=muted>Review the report for identifiers before sharing. Images stay in this browser.</p><button class=btn onclick="resetData()">Clear local session</button>'}
 function go(t,p=0){tab=t;page=t===1&&!availableGroup(p)?preferred():p;render();window.scrollTo(0,0)}
 function render(){
 $('nav').innerHTML=['Diagnose','Recovery','Summary'].map((v,i)=>'<button class="'+(tab===i?'on':'')+'" onclick="go('+i+','+(i===1?preferred():0)+')">'+ic(['pulse','tool','doc'][i])+v+'</button>').join('')
